@@ -81,3 +81,8 @@ create policy "own checks" on public.checks
 drop policy if exists "own settings" on public.settings;
 create policy "own settings" on public.settings
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- 앱(로그인한 사용자)이 Data API로 테이블에 접근할 수 있게 권한 부여
+-- (2026년 5월 이후 만든 Supabase 프로젝트는 이 GRANT가 없으면 접근이 막힘. 누가 무엇을 볼지는 위 RLS 정책이 제한함)
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.categories, public.plans, public.checks, public.settings to authenticated;

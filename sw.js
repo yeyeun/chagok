@@ -1,6 +1,6 @@
 // 서비스 워커: 앱 화면 파일을 캐시해 오프라인에서도 열리게 함
 // 앱 파일을 수정해 다시 배포할 때는 VERSION 숫자를 올려주세요.
-const VERSION = 'chagok-v1';
+const VERSION = 'chagok-v2';
 const SHELL = [
   './',
   'index.html',

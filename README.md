@@ -71,6 +71,17 @@ PWA 설치는 HTTPS 주소에서만 됩니다. 둘 중 편한 쪽으로:
 - **아이폰(Safari)**: 공유 버튼 → **홈 화면에 추가**
 - **PC(Chrome/Edge)**: 주소창 오른쪽 설치 아이콘
 
+## 문제 해결
+- **헤더에 '동기화 오류'**: ⚙️ 설정을 열면 원인이 적혀 있어요.
+  - "테이블 접근 권한이 없어요" → SQL Editor에서 아래 GRANT 실행 (2026년 5월 이후 만든 Supabase 프로젝트는 필수)
+    ```sql
+    grant usage on schema public to authenticated;
+    grant select, insert, update, delete on public.categories, public.plans, public.checks, public.settings to authenticated;
+    ```
+  - "테이블이 없어요" → `schema.sql` 실행
+  - "키가 올바르지 않아요" → `config.js`의 anon 키 확인
+- 오류가 나는 동안 바꾼 내용은 이 기기에 보관됐다가, 문제가 풀리면 자동으로 서버에 올라가요.
+
 ## 동기화와 오프라인
 - 변경 사항은 바로 화면에 반영되고, 서버로는 순서대로 보냅니다.
 - 인터넷이 끊기면 헤더에 `오프라인 · N건 대기`가 뜨고, 다시 연결되면 자동으로 보냅니다.

@@ -171,6 +171,7 @@ function syncBadge() {
   if (store.mode !== 'remote') return '';
   const s = store.syncState;
   const pending = store.outbox().length;
+  if (s.error) return `<button class="sync-badge err" data-act="settings"><span class="dot"></span>동기화 오류</button>`;
   if (s.offline) return `<span class="sync-badge off"><span class="dot"></span>오프라인${pending ? ` · ${pending}건 대기` : ''}</span>`;
   if (pending) return `<span class="sync-badge"><span class="dot"></span>저장 중</span>`;
   if (s.syncing) return `<span class="sync-badge"><span class="dot"></span>동기화 중</span>`;
@@ -966,9 +967,10 @@ function openSettings() {
     <div class="setting-row"><span class="k">계정</span><span class="v">${store.mode === 'remote' ? esc(store.user?.email || '') : '데모 모드 (이 기기에만 저장)'}</span></div>
     ${
       store.mode === 'remote'
-        ? `<div class="setting-row"><span class="k">동기화</span><span style="display:flex;gap:8px;align-items:center"><span class="v">${pending ? `${pending}건 대기` : store.syncState.offline ? '오프라인' : '최신 상태'}</span><button class="chip" data-s="sync">지금 동기화</button></span></div>`
+        ? `<div class="setting-row"><span class="k">동기화</span><span style="display:flex;gap:8px;align-items:center"><span class="v">${store.syncState.error ? '오류' : pending ? `${pending}건 대기` : store.syncState.offline ? '오프라인' : '최신 상태'}</span><button class="chip" data-s="sync">지금 동기화</button></span></div>`
         : ''
     }
+    ${store.syncState.error ? `<div class="sync-error">⚠️ ${esc(store.syncState.error)}${pending ? `<br>보내지 못한 변경 ${pending}건은 이 기기에 보관 중이에요.` : ''}</div>` : ''}
     <div class="setting-row"><span class="k">한 주의 시작</span><div class="seg" style="width:140px">
       <button class="${ws === 1 ? 'on' : ''}" data-s="ws" data-v="1">월요일</button><button class="${ws === 0 ? 'on' : ''}" data-s="ws" data-v="0">일요일</button></div></div>
     <div class="setting-row"><span class="k">홈 화면에 설치</span>${install}</div>
@@ -986,7 +988,7 @@ function openSettings() {
       } else if (s === 'sync') {
         toast('동기화 중…');
         await store.sync();
-        toast(store.syncState.offline ? '연결할 수 없어요. 온라인이 되면 자동으로 보내요' : '최신 상태예요');
+        toast(store.syncState.error ? '동기화 오류가 있어요' : store.syncState.offline ? '연결할 수 없어요. 온라인이 되면 자동으로 보내요' : '최신 상태예요');
         openSettings();
       } else if (s === 'install' && installPrompt) {
         installPrompt.prompt();

@@ -44,6 +44,23 @@ function writeJson(key, value) {
   }
 }
 
+function isNetworkError(e) {
+  const msg = String(e?.message || e || '');
+  return !navigator.onLine || /failed to fetch|networkerror|network request|load failed|timeout|err_internet/i.test(msg);
+}
+
+// 서버 오류를 사람이 읽을 수 있는 말로
+export function describeError(e) {
+  const code = String(e?.code || '');
+  const msg = String(e?.message || e || '');
+  if (code === '42501' || /permission denied/i.test(msg))
+    return '테이블 접근 권한이 없어요. Supabase SQL Editor에서 GRANT 문을 실행해 주세요.';
+  if (code === 'PGRST205' || code === '42P01' || /does not exist|could not find the table/i.test(msg))
+    return '테이블이 없어요. Supabase SQL Editor에서 schema.sql을 실행해 주세요.';
+  if (/invalid api key|no api key|jwt|401/i.test(msg)) return 'Supabase 키가 올바르지 않아요. config.js의 키를 확인해 주세요.';
+  return msg || '알 수 없는 오류';
+}
+
 export class Store {
   constructor() {
     this.mode = 'demo'; // 'demo' | 'remote'
@@ -51,7 +68,7 @@ export class Store {
     this.user = null;
     this.data = { categories: [], plans: [], checks: [], settings: { week_start: 1, seeded: false } };
     this.listeners = new Set();
-    this.syncState = { pending: 0, offline: !navigator.onLine, syncing: false };
+    this.syncState = { pending: 0, offline: !navigator.onLine, syncing: false, error: null };
     this._flushing = null;
   }
 
@@ -111,11 +128,53 @@ export class Store {
       this.emit('data');
     }
     const ok = await this.pull();
-    // 서버에서 실제로 확인했을 때만 예시 카테고리를 넣음 (오프라인 첫 실행 중복 방지)
+    // 서버에서 실제로 확인했을 때만 초기 데이터를 넣음 (오프라인 첫 실행 중복 방지)
     if (ok && !this.data.settings?.seeded) {
+      // 첫 동기화가 끝나기 전에 이 기기에서만 만든 데이터가 있으면 서버에 올림
+      const localHas = cached && ((cached.categories || []).length || (cached.plans || []).length);
+      if (localHas) this.restoreFrom(cached);
       this.seed();
       await this.flush();
     }
+  }
+
+  restoreFrom(cached) {
+    const uid = this.user.id;
+    const own = (r) => ({ ...r, user_id: uid });
+    const cats = cached.categories || [];
+    const depth = (c) => {
+      let d = 0;
+      let cur = c;
+      while (cur?.parent_id && d < 50) {
+        cur = cats.find((x) => x.id === cur.parent_id);
+        d++;
+      }
+      return d;
+    };
+    // 서버에 없는 것만 골라서 합침
+    const srv = this.data;
+    const has = (list, id) => list.some((x) => x.id === id);
+    const newCats = cats.filter((c) => !has(srv.categories, c.id)).map(own);
+    const allCatIds = new Set([...srv.categories, ...newCats].map((c) => c.id));
+    const newPlans = (cached.plans || [])
+      .filter((p) => !has(srv.plans, p.id))
+      .map((p) => own(p.category_id && !allCatIds.has(p.category_id) ? { ...p, category_id: null } : p));
+    const allPlanIds = new Set([...srv.plans, ...newPlans].map((p) => p.id));
+    const newChecks = (cached.checks || [])
+      .filter((k) => allPlanIds.has(k.plan_id) && !srv.checks.some((x) => x.plan_id === k.plan_id && x.date === k.date))
+      .map(own);
+    if (!newCats.length && !newPlans.length && !newChecks.length) return;
+    this.data = {
+      ...srv,
+      categories: [...srv.categories, ...newCats],
+      plans: [...srv.plans, ...newPlans],
+      checks: [...srv.checks, ...newChecks],
+    };
+    this.persist();
+    this.emit('data');
+    for (const c of newCats.sort((a, b) => depth(a) - depth(b))) this.enqueue({ table: 'categories', op: 'upsert', row: c });
+    for (const p of newPlans) this.enqueue({ table: 'plans', op: 'upsert', row: p });
+    for (const k of newChecks) this.enqueue({ table: 'checks', op: 'upsert', row: k });
   }
 
   async pull() {
@@ -140,11 +199,12 @@ export class Store {
       };
       this.persist();
       this.syncState.offline = false;
+      this.syncState.error = null;
       this.emit('data');
       return true;
     } catch (e) {
-      console.warn('불러오기 실패 (오프라인일 수 있음)', e);
-      this.syncState.offline = true;
+      console.warn('불러오기 실패', e);
+      this.markError(e);
       return false;
     } finally {
       this.syncState.syncing = false;
@@ -217,15 +277,19 @@ export class Store {
           error = e;
         }
         if (error) {
-          const msg = String(error.message || error);
-          const network = !navigator.onLine || /fetch|network|timeout|load failed/i.test(msg);
-          if (network) {
-            this.syncState.offline = true;
+          const code = String(error.code || '');
+          // 22xxx·23xxx(잘못된 값·제약 위반)는 다시 보내도 실패하므로 건너뛰고,
+          // 네트워크·권한·설정 문제는 대기열에 남겨 두었다가 나중에 다시 보냄
+          if (!isNetworkError(error) && (code.startsWith('22') || code.startsWith('23'))) {
+            console.warn('저장할 수 없는 변경 1건을 건너뜀', op, error);
+          } else {
+            console.warn('동기화 실패, 나중에 다시 시도', op, error);
+            this.markError(error);
             break;
           }
-          console.warn('동기화 오류로 변경 1건을 건너뜀', op, error);
         } else {
           this.syncState.offline = false;
+          this.syncState.error = null;
         }
         q = this.outbox();
         q.shift();
@@ -239,6 +303,17 @@ export class Store {
     } finally {
       this._flushing = null;
     }
+  }
+
+  markError(e) {
+    if (isNetworkError(e)) {
+      this.syncState.offline = true;
+      this.syncState.error = null;
+    } else {
+      this.syncState.offline = false;
+      this.syncState.error = describeError(e);
+    }
+    this.emit('sync');
   }
 
   async sync() {
